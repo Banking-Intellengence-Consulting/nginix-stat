@@ -1,0 +1,140 @@
+# /etc/nginx/nginx.conf  (or conf/nginx.conf on Windows)
+worker_processes  auto;
+
+events { worker_connections 1024; }
+
+http {
+  include       mime.types;
+  default_type  application/octet-stream;
+  sendfile      on;
+  server_tokens off;
+
+  # ---------- HTTPS ----------
+  server {
+    listen 443 ssl http2;
+    server_name bic.stat;
+
+    # TODO: point these to your actual certificate and key
+    # Linux example:
+    # ssl_certificate     /etc/nginx/ssl/bic.stat.fullchain.crt;
+    # ssl_certificate_key /etc/nginx/ssl/bic.stat.key;
+    # Windows example:
+    # ssl_certificate     "C:/nginx/certs/bic.stat.crt";
+    # ssl_certificate_key "C:/nginx/certs/bic.stat.key";
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers on;
+
+    # -------- Angular SPA (built assets) --------
+    # Replace with the folder where `ng build` outputs your app
+    # Linux: /var/www/bic-stat
+    # Windows: "C:/nginx/www/bic-stat"
+    root  /var/www/bic-stat;
+    index index.html;
+
+    # Single-page app routing
+    location / {
+      try_files $uri $uri/ /index.html;
+    }
+
+    # Long-cache static files (optional)
+    location ~* \.(?:js|mjs|css|map|woff2?|ttf|eot|svg|png|jpg|jpeg|gif|ico|webp)$ {
+      expires 1y;
+      add_header Cache-Control "public, max-age=31536000, immutable";
+      access_log off;
+    }
+
+    # -------- Spring Boot API --------
+    # Your app listens on localhost:8080
+    location /api/ {
+      proxy_http_version 1.1;
+      proxy_set_header Host              $host;
+      proxy_set_header X-Real-IP         $remote_addr;
+      proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+      proxy_set_header X-Forwarded-Proto $scheme;
+      proxy_set_header X-Forwarded-Host  $server_name;
+      proxy_set_header X-Forwarded-Port  $server_port;
+
+      # WebSocket/SSE upgrade (if used)
+      proxy_set_header Upgrade           $http_upgrade;
+      proxy_set_header Connection        $connection_upgrade;
+
+      client_max_body_size 50M;
+      proxy_read_timeout 300s;
+
+      proxy_pass http://127.0.0.1:8080;
+    }
+
+    # -------- Keycloak (modern paths) --------
+    # Based on your Keycloak config: host 192.168.1.10, https port 8443, proxy=edge.
+    # If Keycloak uses a self-signed cert, keep proxy_ssl_verify off. If not, turn it on and trust your CA.
+    map $http_authorization $kc_auth_header { default $http_authorization; }
+
+    # Realm discovery, tokens, userinfo, account, etc.
+    location /realms/ {
+      proxy_pass https://192.168.1.10:8443/realms/;
+      proxy_http_version 1.1;
+
+      proxy_set_header Host              $host;
+      proxy_set_header X-Forwarded-Proto $scheme;
+      proxy_set_header X-Forwarded-Host  $server_name;
+      proxy_set_header X-Forwarded-Port  $server_port;
+      proxy_set_header Authorization     $kc_auth_header;
+
+      # TLS to Keycloak
+      proxy_ssl_server_name on;
+      proxy_ssl_verify off;     # set 'on' if you have a proper CA chain
+      # proxy_ssl_trusted_certificate /etc/ssl/certs/your-ca-chain.crt;
+    }
+
+    # Keycloak static resources
+    location ^~ /resources/ {
+      proxy_pass https://192.168.1.10:8443/resources/;
+      proxy_http_version 1.1;
+
+      proxy_set_header Host              $host;
+      proxy_set_header X-Forwarded-Proto $scheme;
+      proxy_set_header X-Forwarded-Host  $server_name;
+      proxy_set_header X-Forwarded-Port  $server_port;
+
+      proxy_ssl_server_name on;
+      proxy_ssl_verify off;     # set 'on' with trusted CA if available
+      # proxy_ssl_trusted_certificate /etc/ssl/certs/your-ca-chain.crt;
+    }
+
+    # Keycloak Admin Console / Admin REST (optional; remove if you don't want it internet-facing)
+    location /admin/ {
+      proxy_pass https://192.168.1.10:8443/admin/;
+      proxy_http_version 1.1;
+
+      proxy_set_header Host              $host;
+      proxy_set_header X-Forwarded-Proto $scheme;
+      proxy_set_header X-Forwarded-Host  $server_name;
+      proxy_set_header X-Forwarded-Port  $server_port;
+      proxy_set_header Authorization     $kc_auth_header;
+
+      proxy_ssl_server_name on;
+      proxy_ssl_verify off;     # set 'on' with trusted CA if available
+      # proxy_ssl_trusted_certificate /etc/ssl/certs/your-ca-chain.crt;
+    }
+
+    # (Legacy) if any client still calls /auth/*
+    location /auth/ {
+      proxy_pass https://192.168.1.10:8443/auth/;
+      proxy_http_version 1.1;
+      proxy_set_header Host              $host;
+      proxy_set_header X-Forwarded-Proto $scheme;
+      proxy_set_header X-Forwarded-Host  $server_name;
+      proxy_set_header X-Forwarded-Port  $server_port;
+
+      proxy_ssl_server_name on;
+      proxy_ssl_verify off;
+    }
+  }
+
+  # ---------- HTTP → HTTPS redirect ----------
+  server {
+    listen 80;
+    server_name bic.stat;
+    return 301 https://$host$request_uri;
+  }
+}
